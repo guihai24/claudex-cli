@@ -6,6 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { runStats } from './stats/command.js';
 import { installStatsCommand } from './stats/install-command.js';
+import {
+  REPO_GIT_URL,
+  readLocalVersionInfo,
+  fetchRemoteVersionInfo,
+  formatVersionReport,
+  formatVersionTag,
+  formatTimestamp,
+  writeInstallMeta,
+  readInstalledPackageVersion
+} from './shared/version-info.js';
 import readline from 'node:readline';
 import { stdin as input, stdout as output } from 'node:process';
 
@@ -467,6 +477,7 @@ Usage:
   claudex status
   claudex native <on|off|status|profile|doctor>
   claudex update [--from-local <path>]
+  claudex --version [--offline]
   claudex run [claude args...]
   claudex stats [--week|--month|--year|--since DATE] [--json]
   claudex provider add [--name N --base-url URL --api-key KEY --haiku-model H --sonnet-model S --opus-model O]
@@ -1507,9 +1518,10 @@ async function runClaude(extraArgs) {
   await writeSessionStateFile(nextSessionState);
 }
 
-async function cmdUpdate(rest) {
+async function cmdUpdate(rest, lang = 'zh') {
   const { flags } = parseFlags(rest);
-  const repoUrl = 'git+https://github.com/guihai24/claudex-cli.git#main';
+  const isZh = lang === 'zh';
+  const repoUrl = REPO_GIT_URL;
   const fromLocal = typeof flags['from-local'] === 'string' ? flags['from-local'] : '';
 
   // `claudex-cli` on the npm registry is an unrelated project that happens to
@@ -1526,25 +1538,63 @@ async function cmdUpdate(rest) {
     return;
   }
 
+  const localBefore = await readLocalVersionInfo();
+  const remote = fromLocal ? null : await fetchRemoteVersionInfo();
+
+  console.log(
+    isZh
+      ? `当前版本: ${formatVersionTag(localBefore.version, localBefore.commit)}`
+      : `Current version: ${formatVersionTag(localBefore.version, localBefore.commit)}`
+  );
+  if (!fromLocal) {
+    if (remote?.ok) {
+      console.log(
+        isZh
+          ? `远端最新: ${formatVersionTag(remote.version, remote.commit)}`
+          : `Remote latest: ${formatVersionTag(remote.version, remote.commit)}`
+      );
+    } else {
+      const reason = remote?.error ? ` (${remote.error})` : '';
+      console.log(
+        isZh ? `远端最新: 获取失败${reason}` : `Remote latest: unavailable${reason}`
+      );
+    }
+  }
+
   if (fromLocal) {
-    console.log(`Updating from local path: ${fromLocal}`);
+    console.log(isZh ? `正在从本地路径更新: ${fromLocal}` : `Updating from local path: ${fromLocal}`);
     await runProcess('npm', ['i', '-g', fromLocal], process.env);
   } else {
-    console.log(`Updating from GitHub: ${repoUrl}`);
+    console.log(isZh ? `正在从 GitHub 更新: ${repoUrl}` : `Updating from GitHub: ${repoUrl}`);
     await runProcess('npm', ['i', '-g', repoUrl], process.env);
   }
+
+  const installedVersion = (await readInstalledPackageVersion()) || remote?.version || localBefore.version;
+  const updatedAt = new Date().toISOString();
+  await writeInstallMeta({
+    version: installedVersion,
+    commit: fromLocal ? null : (remote?.commit || null),
+    updatedAt,
+    source: fromLocal || repoUrl
+  });
 
   // Refresh the shell helpers via the freshly-installed claudex. This MUST run
   // as a NEW process: the current one still holds the old code in memory, so
   // its own injectShellBlock would re-write the previous block. Best-effort —
   // a failure here must not fail the update itself.
-  console.log('Refreshing shell helpers...');
+  console.log(isZh ? '正在刷新 shell helpers...' : 'Refreshing shell helpers...');
   try {
     await runProcess('claudex', ['init'], process.env);
   } catch (err) {
     console.log(`Could not refresh shell helpers automatically (${String(err.message || err)}). Run: claudex init`);
   }
-  console.log('Update complete.');
+
+  const afterTag = formatVersionTag(installedVersion, fromLocal ? null : (remote?.commit || null));
+  console.log(
+    isZh
+      ? `✅ 更新完成！当前版本: ${afterTag}（更新时间: ${formatTimestamp(updatedAt)}）`
+      : `✅ Update complete! Current version: ${afterTag} (updated at: ${formatTimestamp(updatedAt)})`
+  );
 }
 
 async function cmdInit(lang) {
@@ -2314,6 +2364,14 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
 
+  if (cmd === '--version' || cmd === '-v' || cmd === 'version') {
+    const offline = rest.includes('--offline') || rest.includes('--local');
+    const local = await readLocalVersionInfo();
+    const remote = offline ? null : await fetchRemoteVersionInfo();
+    process.stdout.write(formatVersionReport({ cliName: 'claudex', local, remote, lang }));
+    return;
+  }
+
   if (cmd === 'menu') {
     if (!(await ensureClaudeInstalled(lang))) return;
     await mainMenu(lang);
@@ -2395,7 +2453,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   if (cmd === 'update') {
-    await cmdUpdate(rest);
+    await cmdUpdate(rest, lang);
     return;
   }
 

@@ -69,6 +69,17 @@ import {
 } from './launch.js';
 import { resolveCommand } from '../shared/resolve-launcher.js';
 import {
+  REPO_GIT_URL,
+  getPackageVersionSync,
+  readLocalVersionInfo,
+  fetchRemoteVersionInfo,
+  formatVersionReport,
+  formatVersionTag,
+  formatTimestamp,
+  writeInstallMeta,
+  readInstalledPackageVersion
+} from '../shared/version-info.js';
+import {
   inspectReviewCatalog,
   resolveReviewCatalogPath,
   reviewModelForProvider,
@@ -76,7 +87,7 @@ import {
 } from './review-catalog.js';
 import { readEnvFile } from './env-file.js';
 
-const PKG_VERSION = '0.1.0';
+const PKG_VERSION = getPackageVersionSync();
 
 const CLAUDEX_OWNED = new Set([
   'init',
@@ -128,7 +139,11 @@ export async function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (VERSION_FLAGS.has(first)) {
-    process.stdout.write(`codexx v${PKG_VERSION}\n`);
+    const restArgs = argv.slice(1);
+    const offline = restArgs.includes('--offline') || restArgs.includes('--local');
+    const local = await readLocalVersionInfo();
+    const remote = offline ? null : await fetchRemoteVersionInfo();
+    process.stdout.write(formatVersionReport({ cliName: 'codexx', local, remote, lang }));
     return 0;
   }
 
@@ -1353,14 +1368,57 @@ async function cmdRestoreChatGpt(args, lang) {
 }
 
 async function cmdUpdate(args, lang) {
-  // self-update via npm; reuse pattern from claudex `claudex update`.
+  const flags = parseFlags(args);
+  const isZh = lang === 'zh';
+  const repoUrl = REPO_GIT_URL;
+  const fromLocal = typeof flags['from-local'] === 'string' ? flags['from-local'] : '';
+
+  if (flags['from-npm']) {
+    process.stderr.write(
+      'codexx update --from-npm is not supported: the "claudex-cli" package on the npm registry\n' +
+      'is a different project. This tool is only distributed from GitHub.\n' +
+      `Run \`codexx update\` (pulls ${repoUrl}) or \`codexx update --from-local <path>\`.\n`
+    );
+    return 1;
+  }
+
+  const localBefore = await readLocalVersionInfo();
+  const remote = fromLocal ? null : await fetchRemoteVersionInfo();
+
+  process.stdout.write(
+    (isZh
+      ? `当前版本: ${formatVersionTag(localBefore.version, localBefore.commit)}`
+      : `Current version: ${formatVersionTag(localBefore.version, localBefore.commit)}`) + '\n'
+  );
+  if (!fromLocal) {
+    if (remote?.ok) {
+      process.stdout.write(
+        (isZh
+          ? `远端最新: ${formatVersionTag(remote.version, remote.commit)}`
+          : `Remote latest: ${formatVersionTag(remote.version, remote.commit)}`) + '\n'
+      );
+    } else {
+      const reason = remote?.error ? ` (${remote.error})` : '';
+      process.stdout.write(
+        (isZh ? `远端最新: 获取失败${reason}` : `Remote latest: unavailable${reason}`) + '\n'
+      );
+    }
+  }
+
+  const target = fromLocal || repoUrl;
+  process.stdout.write(
+    (fromLocal
+      ? (isZh ? `正在从本地路径更新: ${fromLocal}` : `Updating from local path: ${fromLocal}`)
+      : (isZh ? `正在从 GitHub 更新: ${repoUrl}` : `Updating from GitHub: ${repoUrl}`)) + '\n'
+  );
+
   const { spawn } = await import('node:child_process');
   const { file, prefixArgs, shell } = resolveCommand('npm');
-  return await new Promise((resolve) => {
+  const exitCode = await new Promise((resolve) => {
     const spawnOpts = shell ? { stdio: 'inherit', shell: true } : { stdio: 'inherit' };
     const child = spawn(
       file,
-      [...prefixArgs, 'install', '-g', 'git+https://github.com/guihai24/claudex-cli.git#main'],
+      [...prefixArgs, 'install', '-g', target],
       spawnOpts
     );
     child.on('exit', (code) => resolve(code ?? 0));
@@ -1369,6 +1427,25 @@ async function cmdUpdate(args, lang) {
       resolve(1);
     });
   });
+
+  if (exitCode !== 0) return exitCode;
+
+  const installedVersion = (await readInstalledPackageVersion()) || remote?.version || localBefore.version;
+  const updatedAt = new Date().toISOString();
+  await writeInstallMeta({
+    version: installedVersion,
+    commit: fromLocal ? null : (remote?.commit || null),
+    updatedAt,
+    source: target
+  });
+
+  const afterTag = formatVersionTag(installedVersion, fromLocal ? null : (remote?.commit || null));
+  process.stdout.write(
+    (isZh
+      ? `✅ 更新完成！当前版本: ${afterTag}（更新时间: ${formatTimestamp(updatedAt)}）`
+      : `✅ Update complete! Current version: ${afterTag} (updated at: ${formatTimestamp(updatedAt)})`) + '\n'
+  );
+  return 0;
 }
 
 // ----- login / logout / app wrappers -----

@@ -6,11 +6,14 @@ import fs from 'node:fs';
 import {
   codexConfigTomlPath,
   codexAuthJsonPath,
-  codexHome
+  codexAppServerSocketPath,
+  codexHome,
+  toClaudexProviderId
 } from './constants.js';
 import { exists } from '../shared/fs-utils.js';
 import { resolveCommand } from '../shared/resolve-launcher.js';
 import { getCurrentProvider, readProvider } from './providers.js';
+import { parseConfigToml } from './config-toml.js';
 
 /**
  * Strip Codex-related env vars that would otherwise let a stray shell value
@@ -97,6 +100,105 @@ export function detectCodexAppRunning() {
 }
 
 /**
+ * Detect whether a local `codex app-server` daemon is currently running for
+ * the active CODEX_HOME.
+ *
+ * Fast path: if the control socket does not exist, no daemon is running and we
+ * avoid spawning `codex` altogether. When the socket exists, we probe
+ * `codex app-server daemon version` so stale socket files aren't misreported.
+ *
+ * Accepts `{ socketPath?, runner?, timeoutMs? }` for unit testing.
+ */
+export async function detectCodexAppServerDaemon(opts = {}) {
+  const socketPath = opts.socketPath || codexAppServerSocketPath();
+  if (!(await exists(socketPath))) {
+    return { running: false, socketPath };
+  }
+  const runner = opts.runner || runCodexSync;
+  const timeoutMs = opts.timeoutMs ?? 5000;
+  try {
+    const out = runner(['app-server', 'daemon', 'version'], {
+      env: opts.env || sanitizedCodexEnv(),
+      timeout: timeoutMs
+    });
+    let versionInfo = null;
+    try {
+      versionInfo = JSON.parse(String(out || '').trim());
+    } catch {
+      // non-JSON output still proves the probe succeeded
+    }
+    return { running: true, socketPath, versionInfo };
+  } catch (err) {
+    const msg = `${err?.message || ''} ${err?.stderr || ''}`.toLowerCase();
+    if (
+      msg.includes('no such file') ||
+      msg.includes('connection refused') ||
+      msg.includes('os error 2') ||
+      msg.includes('os error 61') ||
+      msg.includes('os error 111')
+    ) {
+      return { running: false, socketPath, staleSocket: true };
+    }
+    // Socket exists and probe failed for another reason (e.g. sandbox/timeout):
+    // report conservatively as running so callers still attempt/advise restart.
+    return { running: true, socketPath, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Restart the running `codex app-server` daemon so it reloads `~/.codex/config.toml`,
+ * `~/.codex/.env`, and any updated review catalog.
+ *
+ * If no daemon is running, this is a silent no-op (never spawns a new daemon
+ * when the user wasn't using one). Never throws — returns a structured status
+ * so callers can print a clear hint if restart fails.
+ */
+export async function restartCodexAppServerDaemon(opts = {}) {
+  const detected = await detectCodexAppServerDaemon(opts);
+  if (!detected.running) {
+    return {
+      attempted: false,
+      restarted: false,
+      reason: detected.staleSocket ? 'stale_socket' : 'not_running',
+      socketPath: detected.socketPath
+    };
+  }
+  const runner = opts.runner || runCodexSync;
+  const timeoutMs = opts.restartTimeoutMs ?? 15_000;
+  const env = opts.env || (await buildCodexEnv());
+  try {
+    runner(['app-server', 'daemon', 'restart'], { env, timeout: timeoutMs });
+    return {
+      attempted: true,
+      restarted: true,
+      socketPath: detected.socketPath
+    };
+  } catch (err) {
+    return {
+      attempted: true,
+      restarted: false,
+      socketPath: detected.socketPath,
+      error: (err?.stderr && String(err.stderr).trim()) || err?.message || String(err)
+    };
+  }
+}
+
+function runCodexSync(args, { env, timeout } = {}) {
+  const { file, prefixArgs, shell } = resolveCommand('codex');
+  const baseOpts = {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env,
+    timeout,
+    encoding: 'utf8'
+  };
+  return execFileSync(
+    file,
+    [...prefixArgs, ...args],
+    shell ? { ...baseOpts, shell: true } : baseOpts
+  );
+}
+
+/**
  * Spawn `codex` with the given args, inheriting stdio.
  * Resolves with the exit code.
  */
@@ -146,6 +248,28 @@ export async function preflight(opts = {}) {
       warnings,
       codex
     };
+  }
+  let parsedConfig;
+  try {
+    const rawConfig = await fsp.readFile(configPath, 'utf8');
+    parsedConfig = parseConfigToml(rawConfig);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `~/.codex/config.toml failed to parse: ${err.message}`,
+      warnings,
+      codex
+    };
+  }
+  const active = await getCurrentProvider();
+  if (active) {
+    const expectedId = toClaudexProviderId(active);
+    const hasTable = Boolean(parsedConfig?.model_providers?.[expectedId]);
+    if (parsedConfig?.model_provider !== expectedId || !hasTable) {
+      warnings.push(
+        `~/.codex/config.toml does not match active provider '${active}' (missing ${expectedId}); run 'codexx use ${active}' to repair`
+      );
+    }
   }
   const authPath = codexAuthJsonPath();
   if (!(await exists(authPath))) {

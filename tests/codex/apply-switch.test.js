@@ -137,7 +137,8 @@ test('apply-switch: full flow preserves user config and roundtrips cleanly', asy
     assert.equal(c2.model, 'gpt-5.4');
     assert.ok(c2.model_providers['claudex-azure-proxy']);
     assert.ok(c2.model_providers['claudex-openrouter'], 'previous claudex section retained');
-    assert.equal(c2.model_providers['claudex-azure-proxy'].model_reasoning_effort, 'high');
+    assert.equal(c2.model_reasoning_effort, 'high');
+    assert.equal(c2.model_providers['claudex-azure-proxy'].model_reasoning_effort, undefined);
 
     const auth2 = await readAuthJson();
     assert.equal(auth2.OPENAI_API_KEY, 'sk-azure-FAKE');

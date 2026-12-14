@@ -14,6 +14,7 @@ import { getCurrentProvider, readProvider, listProviders } from './providers.js'
 import {
   detectCodex,
   detectCodexAppRunning,
+  detectCodexAppServerDaemon,
   preflight
 } from './launch.js';
 import { ENV_MARKER_BEGIN, ENV_MARKER_END } from './env-file.js';
@@ -38,6 +39,7 @@ export async function runDoctor(opts = {}) {
   checks.push(await checkCodexInstalled());
   checks.push(await checkCodexVersion());
   checks.push(await checkCodexAppRunning());
+  checks.push(await checkAppServerDaemon());
   checks.push(await checkActiveProvider());
   checks.push(await checkConfigTomlExists());
   checks.push(await checkConfigDrift());
@@ -96,7 +98,7 @@ async function checkCodexVersion() {
   return {
     name: 'codex_cli_version',
     status: 'pass',
-    message: `Codex ${c.version} supports config hot reload`
+    message: `Codex ${c.version} installed (app-server daemon still requires restart after adding/switching providers)`
   };
 }
 
@@ -106,27 +108,36 @@ async function checkCodexAppRunning() {
     return { name: 'codex_app_running', status: 'info', message: 'Desktop App detection not supported on this platform' };
   }
   if (app.running) {
-    // Provider config hot-reloads, but Codex loads model_catalog_json only at
-    // app-server startup. A switch that changes auto-review metadata still
-    // needs a restart.
-    const c = detectCodex();
-    const parts = (c.version || '0.0.0').split('.').map((n) => parseInt(n, 10));
-    const minor = parts[1] || 0;
-    if (minor >= 130) {
-      return {
-        name: 'codex_app_running',
-        status: 'pass',
-        message: `Codex Desktop App is running (PID ${app.pid}); provider config hot-reloads, but auto-review catalog changes need a restart`
-      };
-    }
+    // New providers, ~/.codex/.env credentials, and model_catalog_json are read
+    // when the app-server starts — a running Desktop App must be restarted
+    // after provider switches.
     return {
       name: 'codex_app_running',
       status: 'warn',
-      message: `Codex Desktop App is running (PID ${app.pid})`,
-      fix: 'Restart the Desktop App to apply provider changes (codex < v0.130 has no hot reload)'
+      message: `Codex Desktop App is running (PID ${app.pid}); restart it after switching providers to reload model_providers and .env`,
+      fix: 'Restart the Desktop App (or run `codex app-server daemon restart` for CLI daemon)'
     };
   }
   return { name: 'codex_app_running', status: 'pass', message: 'Codex Desktop App not running' };
+}
+
+async function checkAppServerDaemon() {
+  const daemon = await detectCodexAppServerDaemon();
+  if (!daemon.running) {
+    return {
+      name: 'codex_app_server_daemon',
+      status: 'pass',
+      message: daemon.staleSocket
+        ? 'Codex app-server daemon not running (stale control socket present)'
+        : 'Codex app-server daemon not running'
+    };
+  }
+  return {
+    name: 'codex_app_server_daemon',
+    status: 'info',
+    message: `Codex app-server daemon is running (${daemon.socketPath}); codexx restarts it automatically on provider switch`,
+    fix: 'If Codex reports modelProviderNotConfigured, run: codex app-server daemon restart'
+  };
 }
 
 async function checkActiveProvider() {

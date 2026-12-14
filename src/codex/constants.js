@@ -50,6 +50,11 @@ export function codexEnvFilePath() {
   return path.join(codexHome(), '.env');
 }
 
+export function codexAppServerSocketPath() {
+  // Local control socket created by `codex app-server daemon`.
+  return path.join(codexHome(), 'app-server-control', 'app-server-control.sock');
+}
+
 export function claudexAppDir() {
   return process.env.CLAUDEX_CONFIG_DIR || path.join(os.homedir(), '.config', 'claudex-cli');
 }

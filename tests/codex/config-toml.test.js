@@ -65,14 +65,16 @@ test('buildClaudexBlock: wire_api defaults to responses when absent', () => {
   assert.ok(block.includes('wire_api = "responses"'));
 });
 
-test('buildClaudexBlock: writes optional reasoning_effort when present', () => {
+test('buildClaudexBlock: never embeds model_reasoning_effort inside model_providers table', () => {
   const block = buildClaudexBlock({ ...SAMPLE_PROVIDER, model_reasoning_effort: 'high' }, buildOpts);
-  assert.ok(block.includes('model_reasoning_effort = "high"'));
+  assert.ok(!block.includes('model_reasoning_effort'));
 });
 
-test('buildClaudexBlock: omits optional reasoning_effort when absent', () => {
-  const block = buildClaudexBlock(SAMPLE_PROVIDER, buildOpts);
-  assert.ok(!block.includes('model_reasoning_effort'));
+test('applyClaudexProvider: writes model_reasoning_effort as a top-level key', () => {
+  const { next } = applyClaudexProvider('', { ...SAMPLE_PROVIDER, model_reasoning_effort: 'high' }, buildOpts);
+  const parsed = parseConfigToml(next);
+  assert.equal(parsed.model_reasoning_effort, 'high');
+  assert.equal(parsed.model_providers['claudex-openrouter'].model_reasoning_effort, undefined);
 });
 
 test('buildClaudexBlock: emits http_headers as inline table when provided', () => {
@@ -474,7 +476,7 @@ test('findOrphanClaudexSection: finds an unmarked claudex table and its extent',
   assert.equal(orphan.providerName, 'bar');
   const lines = raw.split('\n');
   assert.equal(lines[orphan.startLine], '[model_providers.claudex-bar]');
-  assert.match(lines[orphan.endLine], /^model_reasoning_effort = "high"$/);
+  assert.match(lines[orphan.endLine], /^env_key = "OPENAI_API_KEY"$/);
 });
 
 test('findOrphanClaudexSection: null when table is inside a marker block', () => {

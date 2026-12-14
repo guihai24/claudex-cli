@@ -148,9 +148,6 @@ export function buildClaudexBlock(provider, opts = {}) {
     `requires_openai_auth = true`,
     `env_key = "OPENAI_API_KEY"`
   ];
-  if (provider.model_reasoning_effort) {
-    lines.push(`model_reasoning_effort = "${escapeTomlString(provider.model_reasoning_effort)}"`);
-  }
   if (provider.disable_response_storage !== undefined) {
     lines.push(`disable_response_storage = ${provider.disable_response_storage ? 'true' : 'false'}`);
   }
@@ -182,6 +179,14 @@ export function applyClaudexProvider(raw, provider, opts = {}) {
   let next = setTopLevelKeyResult(raw, 'model_provider', claudexId, topLevelChanges);
   if (provider.model) {
     next = setTopLevelKeyResult(next, 'model', provider.model, topLevelChanges);
+  }
+  if (provider.model_reasoning_effort) {
+    next = setTopLevelKeyResult(
+      next,
+      'model_reasoning_effort',
+      provider.model_reasoning_effort,
+      topLevelChanges
+    );
   }
 
   // Then insert or replace the claudex section.
@@ -280,14 +285,14 @@ function setTopLevelKeyResult(raw, key, value, changes) {
 /**
  * Verify that no TOML keys/sections outside the claudex namespace changed.
  * Allowed changes:
- *   - Top-level `model` and `model_provider`
+ *   - Top-level `model`, `model_provider`, and `model_reasoning_effort`
  *   - Anything under [model_providers.claudex-*]
  * Returns { ok, changedKeys: string[] } where changedKeys lists offending paths.
  */
 export function verifyNonClaudexUntouched(beforeRaw, afterRaw) {
   const before = parseConfigToml(beforeRaw);
   const after = parseConfigToml(afterRaw);
-  const allowed = new Set(['model', 'model_provider']);
+  const allowed = new Set(['model', 'model_provider', 'model_reasoning_effort']);
   const changedKeys = [];
   const allKeys = new Set([...allPathsTopLevel(before), ...allPathsTopLevel(after)]);
   for (const key of allKeys) {

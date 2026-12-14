@@ -61,6 +61,7 @@ import { restoreChatGptTokens, findLatestChatGptBackup } from './restore-chatgpt
 import {
   detectCodex,
   detectCodexAppRunning,
+  restartCodexAppServerDaemon,
   spawnCodex,
   sanitizedCodexEnv,
   buildLaunchBanner,
@@ -550,6 +551,19 @@ async function cmdAdd(args, lang) {
   return testCode;
 }
 
+async function syncAppServerDaemon(lang) {
+  const res = await restartCodexAppServerDaemon();
+  if (!res.attempted) return res;
+  if (res.restarted) {
+    process.stdout.write(t(lang, 'daemonRestarted') + '\n');
+  } else {
+    process.stderr.write(
+      t(lang, 'daemonRestartFailed', { v: res.error || 'unknown error' }) + '\n'
+    );
+  }
+  return res;
+}
+
 // ----- edit -----
 
 function maskApiKey(key) {
@@ -665,6 +679,7 @@ async function cmdEdit(args, lang) {
         onDrift: () => true
       });
       process.stdout.write(t(lang, 'editReapplied') + '\n');
+      await syncAppServerDaemon(lang);
     } catch (err) {
       process.stderr.write(t(lang, 'opFailed', { v: err.message }) + '\n');
       return 1;
@@ -758,6 +773,7 @@ async function cmdUse(args, lang) {
     process.stdout.write(t(lang, 'chatgptBackupAt', { v: result.chatgptBackupPath }) + '\n');
     process.stdout.write(t(lang, 'chatgptRestoreHint') + '\n');
   }
+  await syncAppServerDaemon(lang);
   const app = detectCodexAppRunning();
   if (app && app.running) {
     process.stdout.write(t(lang, 'restartCodexHint') + '\n');
@@ -848,7 +864,10 @@ async function cmdSyncReview(args, lang) {
 
   process.stdout.write(t(lang, 'syncReviewOk', { model: reviewModel, provider: active }) + '\n');
   process.stdout.write(t(lang, 'backupAt', { v: backupDir }) + '\n');
-  process.stdout.write(t(lang, 'restartCodexReviewHint') + '\n');
+  const daemonRes = await syncAppServerDaemon(lang);
+  if (!daemonRes.restarted) {
+    process.stdout.write(t(lang, 'restartCodexReviewHint') + '\n');
+  }
   return 0;
 }
 
@@ -1042,6 +1061,7 @@ async function cmdRestore(args, lang) {
   }
   const result = await restoreBackup(target.id);
   process.stdout.write(t(lang, 'restoreOk', { v: result.id }) + '\n');
+  await syncAppServerDaemon(lang);
   return 0;
 }
 
@@ -1070,6 +1090,7 @@ async function cmdRevert(args, lang) {
     preserveBackups: flags['preserve-backups'] !== false
   });
   process.stdout.write(t(lang, 'revertedOk') + '\n');
+  await syncAppServerDaemon(lang);
   return 0;
 }
 

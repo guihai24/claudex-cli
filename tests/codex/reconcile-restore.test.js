@@ -190,3 +190,46 @@ test('findLatestChatGptBackup: picks the most recent backup', async () => {
     assert.equal(found.tokens.tokens.id_token, 'new-id');
   });
 });
+
+test('restoreChatGptTokens: restores built-in catalog visibility hidden by provider isolation', async () => {
+  await withIsolatedHome(async ({ codexHome }) => {
+    const catalogPath = path.join(codexHome, 'model-catalog-auto-review.json');
+    await fsp.writeFile(
+      path.join(codexHome, 'config.toml'),
+      `model_catalog_json = ${JSON.stringify(catalogPath)}\n`
+    );
+    await fsp.writeFile(catalogPath, JSON.stringify({
+      models: [
+        {
+          slug: 'gpt-5.6-luna',
+          display_name: 'GPT-5.6-Luna',
+          visibility: 'list',
+          default_reasoning_level: 'high'
+        },
+        {
+          slug: 'codex-auto-review',
+          display_name: 'Codex Auto Review',
+          visibility: 'list'
+        }
+      ]
+    }, null, 2));
+    await fsp.writeFile(path.join(codexHome, 'auth.json'), JSON.stringify(OAUTH_TOKENS));
+    await writeProvider(PROVIDER);
+    await applyProviderSwitch(PROVIDER);
+
+    let catalog = JSON.parse(await fsp.readFile(catalogPath, 'utf8'));
+    const lunaSynced = catalog.models.find((m) => m.slug === 'gpt-5.6-luna');
+    assert.equal(lunaSynced.visibility, 'hide');
+    assert.equal(lunaSynced._claudex_original_visibility, 'list');
+
+    await restoreChatGptTokens();
+
+    catalog = JSON.parse(await fsp.readFile(catalogPath, 'utf8'));
+    const lunaRestored = catalog.models.find((m) => m.slug === 'gpt-5.6-luna');
+    assert.equal(lunaRestored.visibility, 'list');
+    assert.equal(Object.hasOwn(lunaRestored, '_claudex_original_visibility'), false);
+    const providerEntry = catalog.models.find((m) => m.slug === PROVIDER.model);
+    assert.ok(providerEntry);
+    assert.equal(providerEntry.visibility, 'hide');
+  });
+});

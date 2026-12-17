@@ -118,3 +118,35 @@ test('editProvider: writes chmod 600', async () => {
   const stat = await fsp.stat(path.join(dir, 'openrouter.json'));
   assert.equal(stat.mode & 0o777, 0o600);
 });
+
+test('editProvider: normalises models with the main model first', async () => {
+  const dir = await mktemp();
+  await writeProvider(VALID_PROVIDER, { dir });
+  await editProvider('openrouter', { models: 'gpt-5-codex, other, gpt-5-codex' }, { dir });
+  const back = await readProvider('openrouter', { dir });
+  assert.deepEqual(back.models, [VALID_PROVIDER.model, 'gpt-5-codex', 'other']);
+});
+
+test('editProvider: clearing models removes the field so it falls back to [model]', async () => {
+  const dir = await mktemp();
+  await writeProvider({ ...VALID_PROVIDER, models: ['extra'] }, { dir });
+  for (const value of [null, [], 'none', 'main', '']) {
+    await writeProvider({ ...VALID_PROVIDER, models: ['extra'] }, { dir });
+    await editProvider('openrouter', { models: value }, { dir });
+    const back = await readProvider('openrouter', { dir });
+    assert.equal(Object.hasOwn(back, 'models'), false, `models should be cleared for ${JSON.stringify(value)}`);
+  }
+});
+
+test('editProvider: rejects invalid models arrays', async () => {
+  const dir = await mktemp();
+  await writeProvider(VALID_PROVIDER, { dir });
+  await assert.rejects(
+    () => editProvider('openrouter', { models: ['ok', ''] }, { dir }),
+    /models/
+  );
+  await assert.rejects(
+    () => editProvider('openrouter', { models: 42 }, { dir }),
+    /models/
+  );
+});

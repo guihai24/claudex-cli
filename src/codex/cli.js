@@ -42,7 +42,8 @@ import {
   setCurrentProvider,
   resolveProviderArg,
   providerExists,
-  normalizeBaseUrl
+  normalizeBaseUrl,
+  modelsForProvider
 } from './providers.js';
 import { scanSessions, formatSessionLine, parseSelection, buildResumeArgs } from './sessions.js';
 import { applyProviderSwitch } from './apply-switch.js';
@@ -240,8 +241,8 @@ function usage(lang) {
   out.push(t(lang, 'usageMgmt'));
   out.push('  codexx init                     # initialise state dir + check codex install');
   out.push('  codexx menu                     # interactive menu');
-  out.push('  codexx add [--review-model X|main] [--test|--no-test|--no-input] # add provider via wizard');
-  out.push('  codexx edit <name> [--model X --review-model X|main --base-url U --api-key K --wire-api chat|responses --reasoning-effort low|medium|high]');
+  out.push('  codexx add [--review-model X|main] [--models M1,M2] [--test|--no-test|--no-input] # add provider via wizard');
+  out.push('  codexx edit <name> [--model X --models M1,M2|none --review-model X|main --base-url U --api-key K --wire-api chat|responses --reasoning-effort low|medium|high]');
   out.push('  codexx list                     # list providers');
   out.push('  codexx use <name|index>         # switch active provider');
   out.push('  codexx remove <name|index> [--yes] [--no-input]');
@@ -408,7 +409,11 @@ async function cmdList(args, lang) {
       const p = await readProvider(n);
       const reviewModel = reviewModelForProvider(p);
       const suffix = p.auto_review_model ? '' : t(lang, 'reviewFollowsMainSuffix');
-      detail = ` — ${p.model}; review: ${reviewModel}${suffix}`;
+      const models = modelsForProvider(p);
+      const modelsPart = models.length > 1
+        ? `${t(lang, 'modelsInline', { v: models.join(', ') })}; `
+        : '';
+      detail = ` — ${p.model}; ${modelsPart}review: ${reviewModel}${suffix}`;
     } catch {
       detail = ' — metadata missing';
     }
@@ -431,6 +436,10 @@ async function cmdStatus(args, lang) {
       activeProvider = p;
       process.stdout.write(t(lang, 'currentEndpoint', { v: p.base_url }) + '\n');
       process.stdout.write(t(lang, 'currentModel', { v: p.model }) + '\n');
+      const models = modelsForProvider(p);
+      if (models.length > 1) {
+        process.stdout.write(t(lang, 'currentModels', { v: models.join(', ') }) + '\n');
+      }
       process.stdout.write(t(lang, 'currentReviewModel', {
         v: reviewModelForProvider(p),
         suffix: p.auto_review_model ? '' : t(lang, 'reviewFollowsMainSuffix')
@@ -491,11 +500,18 @@ async function cmdAdd(args, lang) {
     return 2;
   }
   const reviewModel = normalizeReviewModelFlag(reviewFlagValue);
+  const modelsFlagPresent = 'models' in flags;
+  const modelsFlagValue = flags.models;
+  if (modelsFlagPresent && typeof modelsFlagValue !== 'string') {
+    process.stderr.write(t(lang, 'missingArg', { v: '--models' }) + '\n');
+    return 2;
+  }
   const provider = {
     name: flags.name,
     base_url: flags['base-url'] || flags.baseUrl,
     api_key: flags['api-key'] || flags.apiKey || process.env.CODEXX_API_KEY,
     model: flags.model,
+    ...(modelsFlagPresent ? { models: modelsFlagValue } : {}),
     auto_review_model: reviewModel,
     wire_api: flags['wire-api'] || flags.wireApi || 'responses',
     model_reasoning_effort: flags['reasoning-effort'] || flags.reasoningEffort || 'high'
@@ -522,6 +538,10 @@ async function cmdAdd(args, lang) {
       if (!provider.base_url) provider.base_url = (await rl.question(t(lang, 'askBaseUrl'))).trim();
       if (!provider.api_key) provider.api_key = (await rl.question(t(lang, 'askApiKey'))).trim();
       if (!provider.model) provider.model = (await rl.question(t(lang, 'askModel'))).trim();
+      if (!modelsFlagPresent) {
+        const extraModels = (await rl.question(t(lang, 'askExtraModels'))).trim();
+        if (extraModels) provider.models = extraModels;
+      }
       if (!reviewFlagPresent) {
         const r = (await rl.question(t(lang, 'askReviewModel'))).trim();
         const normalized = normalizeReviewModelFlag(r);
@@ -604,12 +624,18 @@ async function cmdEdit(args, lang) {
   const name = await resolveProviderArg(flags._[0]);
   const current = await readProvider(name);
 
+  if ('models' in flags && typeof flags.models !== 'string') {
+    process.stderr.write(t(lang, 'missingArg', { v: '--models' }) + '\n');
+    return 2;
+  }
+
   const fieldMap = {
     'base-url': 'base_url',
     'baseUrl': 'base_url',
     'api-key': 'api_key',
     'apiKey': 'api_key',
     'model': 'model',
+    'models': 'models',
     'review-model': 'auto_review_model',
     'reviewModel': 'auto_review_model',
     'wire-api': 'wire_api',
@@ -630,7 +656,7 @@ async function cmdEdit(args, lang) {
   if (Object.keys(updates).length === 0) {
     if (!interactive) {
       process.stderr.write(
-        t(lang, 'missingArg', { v: '--base-url / --api-key / --model / --review-model / --wire-api / --reasoning-effort 至少一个' }) + '\n'
+        t(lang, 'missingArg', { v: '--base-url / --api-key / --model / --models / --review-model / --wire-api / --reasoning-effort 至少一个' }) + '\n'
       );
       return 2;
     }
@@ -646,6 +672,8 @@ async function cmdEdit(args, lang) {
       await askField('base_url', current.base_url, 'base_url', '');
       await askField('api_key', current.api_key, 'api_key', '');
       await askField('model', current.model, 'model', '');
+      const currentModels = modelsForProvider(current).join(', ');
+      await askField('models', currentModels, 'models', 'comma-separated / none');
       await askField(
         'auto_review_model',
         current.auto_review_model || t(lang, 'reviewFollowsMain'),
@@ -778,6 +806,10 @@ async function cmdUse(args, lang) {
   process.stdout.write(t(lang, 'switchedTo', { v: provider.name }) + '\n');
   process.stdout.write(t(lang, 'switchEndpoint', { v: provider.base_url }) + '\n');
   process.stdout.write(t(lang, 'switchModel', { v: provider.model }) + '\n');
+  const models = modelsForProvider(provider);
+  if (models.length > 1) {
+    process.stdout.write(t(lang, 'switchModels', { v: models.join(', ') }) + '\n');
+  }
   process.stdout.write(t(lang, 'switchReviewModel', {
     v: result.reviewCatalog.reviewModel,
     suffix: provider.auto_review_model ? '' : t(lang, 'reviewFollowsMainSuffix')

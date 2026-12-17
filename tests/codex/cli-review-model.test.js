@@ -117,3 +117,49 @@ test('CLI: use syncs a separate review model and sync-review can retarget it', a
     assert.equal(desktop.visibility, 'hide');
   });
 });
+
+test('CLI: add --models stores a normalised model list', async () => {
+  await withIsolatedHome(async ({ claudexDir }) => {
+    await runCodexx([
+      'add', '--no-input', '--no-test',
+      '--name', 'demo',
+      '--base-url', 'https://example.com/v1',
+      '--api-key', 'sk-demo',
+      '--model', 'main-model',
+      '--models', 'extra-2, extra-1, extra-2',
+      '--wire-api', 'chat'
+    ]);
+    const provider = JSON.parse(await fsp.readFile(
+      path.join(claudexDir, 'codex-providers', 'demo.json'),
+      'utf8'
+    ));
+    assert.deepEqual(provider.models, ['main-model', 'extra-2', 'extra-1']);
+  });
+});
+
+test('CLI: edit --models updates and clears the model list', async () => {
+  await withIsolatedHome(async ({ claudexDir }) => {
+    await runCodexx([
+      'add', '--no-input', '--no-test',
+      '--name', 'demo',
+      '--base-url', 'https://example.com/v1',
+      '--api-key', 'sk-demo',
+      '--model', 'main-model',
+      '--wire-api', 'chat'
+    ]);
+    const file = path.join(claudexDir, 'codex-providers', 'demo.json');
+
+    await runCodexx(['edit', 'demo', '--models', 'extra-a,extra-b']);
+    let provider = JSON.parse(await fsp.readFile(file, 'utf8'));
+    assert.deepEqual(provider.models, ['main-model', 'extra-a', 'extra-b']);
+
+    await runCodexx(['edit', 'demo', '--models', 'none']);
+    provider = JSON.parse(await fsp.readFile(file, 'utf8'));
+    assert.equal(Object.hasOwn(provider, 'models'), false);
+
+    await runCodexx(['edit', 'demo', '--models', 'extra-c']);
+    await runCodexx(['edit', 'demo', '--models=']);
+    provider = JSON.parse(await fsp.readFile(file, 'utf8'));
+    assert.equal(Object.hasOwn(provider, 'models'), false);
+  });
+});

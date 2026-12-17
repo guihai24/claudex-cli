@@ -14,7 +14,10 @@ import {
   getCurrentProvider,
   setCurrentProvider,
   resolveProviderArg,
-  providerExists
+  providerExists,
+  normalizeProviderModels,
+  modelsForProvider,
+  editProvider
 } from '../../src/codex/providers.js';
 
 const tmpDirs = [];
@@ -258,4 +261,91 @@ test('resolveProviderArg: throws on empty input', async () => {
   const dir = await mktemp();
   await assert.rejects(() => resolveProviderArg('', { dir }), /no provider/);
   await assert.rejects(() => resolveProviderArg(null, { dir }), /no provider/);
+});
+
+// ===== multi-model support =====
+
+test('normalizeProviderModels: parses strings/arrays, trims, drops empties, dedupes, main first', () => {
+  assert.deepEqual(
+    normalizeProviderModels(' m2, m1 ,, m2, m3 ', 'm1'),
+    ['m1', 'm2', 'm3']
+  );
+  assert.deepEqual(
+    normalizeProviderModels(['b', '', '  a  ', 'b'], 'main'),
+    ['main', 'b', 'a']
+  );
+  assert.deepEqual(normalizeProviderModels(undefined, 'main'), ['main']);
+  assert.deepEqual(normalizeProviderModels([], 'main'), ['main']);
+  assert.deepEqual(normalizeProviderModels('x,y,x,z', 'main'), ['main', 'x', 'y', 'z']);
+});
+
+test('modelsForProvider: falls back to [provider.model] when models omitted or empty', () => {
+  assert.deepEqual(modelsForProvider(VALID_PROVIDER), [VALID_PROVIDER.model]);
+  assert.deepEqual(modelsForProvider({ ...VALID_PROVIDER, models: [] }), [VALID_PROVIDER.model]);
+  assert.deepEqual(
+    modelsForProvider({ ...VALID_PROVIDER, models: ['extra', VALID_PROVIDER.model] }),
+    [VALID_PROVIDER.model, 'extra']
+  );
+});
+
+test('writeProvider: normalises models from comma-separated string or array', async () => {
+  const dir = await mktemp();
+  await writeProvider({ ...VALID_PROVIDER, models: 'm2, m1, m2' }, { dir });
+  const back = await readProvider('openrouter', { dir });
+  assert.deepEqual(back.models, ['anthropic/claude-sonnet-4.5', 'm2', 'm1']);
+});
+
+test('writeProvider: clears models for null / [] / none / main', async () => {
+  const dir = await mktemp();
+  const cleared = [null, [], 'none', 'main'];
+  for (const value of cleared) {
+    await writeProvider({ ...VALID_PROVIDER, models: value }, { dir });
+    const back = await readProvider('openrouter', { dir });
+    assert.equal(Object.hasOwn(back, 'models'), false, `models should be deleted for ${JSON.stringify(value)}`);
+  }
+});
+
+test('writeProvider: rejects invalid models shapes', async () => {
+  const dir = await mktemp();
+  await assert.rejects(
+    () => writeProvider({ ...VALID_PROVIDER, models: 42 }, { dir }),
+    /models/
+  );
+  await assert.rejects(
+    () => writeProvider({ ...VALID_PROVIDER, models: ['ok', ''] }, { dir }),
+    /models/
+  );
+  await assert.rejects(
+    () => writeProvider({ ...VALID_PROVIDER, models: ['ok', 7] }, { dir }),
+    /models/
+  );
+});
+
+test('editProvider: normalises models and clears them via null / [] / none / main / empty', async () => {
+  const dir = await mktemp();
+  await writeProvider({ ...VALID_PROVIDER, models: ['extra-a'] }, { dir });
+  let back = await readProvider('openrouter', { dir });
+  assert.deepEqual(back.models, [VALID_PROVIDER.model, 'extra-a']);
+
+  await editProvider('openrouter', { models: 'extra-b, extra-a' }, { dir });
+  back = await readProvider('openrouter', { dir });
+  assert.deepEqual(back.models, [VALID_PROVIDER.model, 'extra-b', 'extra-a']);
+
+  for (const value of [null, [], 'none', 'main', '']) {
+    await editProvider('openrouter', { models: 'extra-a' }, { dir });
+    await editProvider('openrouter', { models: value }, { dir });
+    back = await readProvider('openrouter', { dir });
+    assert.equal(Object.hasOwn(back, 'models'), false, `models should be deleted for ${JSON.stringify(value)}`);
+  }
+});
+
+test('editProvider: rejects invalid models and preserves the stored metadata', async () => {
+  const dir = await mktemp();
+  await writeProvider({ ...VALID_PROVIDER, models: ['extra-a'] }, { dir });
+  await assert.rejects(
+    () => editProvider('openrouter', { models: ['bad', ''] }, { dir }),
+    /models/
+  );
+  const back = await readProvider('openrouter', { dir });
+  assert.deepEqual(back.models, [VALID_PROVIDER.model, 'extra-a']);
 });

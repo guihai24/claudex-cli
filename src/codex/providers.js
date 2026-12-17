@@ -45,19 +45,74 @@ export async function readProvider(name, opts = {}) {
   return readJson(file);
 }
 
+const CLEARED_MODEL_TOKENS = new Set(['', 'none', 'main']);
+
+/**
+ * Normalise a provider's model list.
+ * Accepts a comma-separated string or string[], trims entries, drops empties,
+ * deduplicates preserving order, and ensures mainModel is included first.
+ */
+export function normalizeProviderModels(raw, mainModel) {
+  const result = [];
+  const seen = new Set();
+  const push = (value) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    result.push(trimmed);
+  };
+  if (typeof mainModel === 'string') push(mainModel);
+  if (Array.isArray(raw)) {
+    for (const item of raw) push(item);
+  } else if (typeof raw === 'string') {
+    for (const item of raw.split(',')) push(item);
+  }
+  return result;
+}
+
+/** All models exposed by a provider; falls back to [provider.model]. */
+export function modelsForProvider(provider) {
+  if (!provider || typeof provider !== 'object') return [];
+  return normalizeProviderModels(provider.models, provider.model);
+}
+
+function prepareModelsField(raw, mainModel) {
+  if (raw === null) return { clear: true };
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return { clear: true };
+    if (raw.some((m) => typeof m !== 'string' || m.trim().length === 0)) {
+      // Surface the raw shape to validateProviderShape for a clear error.
+      return { value: raw };
+    }
+    return { value: normalizeProviderModels(raw, mainModel) };
+  }
+  if (typeof raw === 'string') {
+    if (CLEARED_MODEL_TOKENS.has(raw.trim().toLowerCase())) return { clear: true };
+    return { value: normalizeProviderModels(raw, mainModel) };
+  }
+  return { value: raw };
+}
+
 /**
  * Persist a provider metadata file with mode 0600.
  * Throws on validation errors.
  */
 export async function writeProvider(provider, opts = {}) {
-  validateProviderShape(provider);
+  const next = { ...provider };
+  if (Object.hasOwn(next, 'models') && next.models !== undefined) {
+    const prepared = prepareModelsField(next.models, next.model);
+    if (prepared.clear) delete next.models;
+    else next.models = prepared.value;
+  }
+  validateProviderShape(next);
   const dir = opts.dir || codexProvidersDir();
   await ensureDir(dir);
-  const file = path.join(dir, `${provider.name}.json`);
+  const file = path.join(dir, `${next.name}.json`);
   const payload = {
     schema_version: SCHEMA_VERSION,
-    ...provider,
-    created_at: provider.created_at || new Date().toISOString()
+    ...next,
+    created_at: next.created_at || new Date().toISOString()
   };
   await writeJson(file, payload, { mode: 0o600 });
   return file;
@@ -193,6 +248,17 @@ export async function editProvider(name, updates, opts = {}) {
     updated_at: new Date().toISOString()
   };
 
+  const modelsTouched = Object.hasOwn(patch, 'models');
+  if (modelsTouched) {
+    delete merged.models;
+    const prepared = prepareModelsField(patch.models, merged.model);
+    if (!prepared.clear) merged.models = prepared.value;
+  } else if (Object.hasOwn(merged, 'models') && merged.models !== undefined) {
+    const prepared = prepareModelsField(merged.models, merged.model);
+    if (prepared.clear) delete merged.models;
+    else merged.models = prepared.value;
+  }
+
   validateProviderShape(merged);
 
   const file = path.join(dir, `${name}.json`);
@@ -240,5 +306,13 @@ function validateProviderShape(p) {
     !['low', 'medium', 'high'].includes(p.model_reasoning_effort)
   ) {
     throw new Error('model_reasoning_effort must be one of: low | medium | high');
+  }
+  if (p.models !== undefined) {
+    if (
+      !Array.isArray(p.models) ||
+      p.models.some((m) => typeof m !== 'string' || m.trim().length === 0)
+    ) {
+      throw new Error('models must be an array of non-empty strings');
+    }
   }
 }
